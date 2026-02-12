@@ -1,6 +1,6 @@
 import { Candidate, Message } from '../types';
 
-export const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
+export const API_BASE_URL = '/api';
 
 export const api = {
     // Upload video for quick analysis
@@ -43,6 +43,16 @@ export const api = {
             riskScore: s.risk_score,
             executiveSummary: s.executive_summary // Ensure backend returns this in list or fetch detail separately
         }));
+    },
+
+    // Delete a session
+    async deleteSession(sessionId: string): Promise<void> {
+        const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}`, {
+            method: 'DELETE',
+        });
+        if (!response.ok) {
+            throw new Error('Failed to delete session');
+        }
     },
 
     // Get chat response

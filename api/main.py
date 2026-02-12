@@ -29,17 +29,16 @@ app = FastAPI(
 )
 
 # Add CORS middleware
-if settings.enable_cors:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],  # Configure appropriately for production
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False, # Credentials not needed for this API
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # Include API routes
-app.include_router(router)
+app.include_router(router, prefix="/api")
 
 from fastapi.staticfiles import StaticFiles
 # Mount data directory for static access (video playback)

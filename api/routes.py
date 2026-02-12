@@ -298,266 +298,171 @@ async def trigger_analysis(session_id: str, background_tasks: BackgroundTasks):
 
 def run_analysis(session_id: str):
     """
-    Run complete analysis pipeline (background task).
+    Run complete UPSC Interview Behavioral analysis pipeline (Chunk-based).
     """
     try:
-        print(f"DEBUG: run_analysis STARTED for session {session_id}", flush=True)
-        log_debug(f"run_analysis started for session_id: {session_id}")
-        logger.info(f"Starting analysis for session {session_id}")
+        from reasoning.chatbot import InterviewChatbot
+        from PIL import Image
+        import cv2
+        chatbot = InterviewChatbot()
+        
+        logger.info(f"Starting UPSC analysis for session {session_id}")
+        log_persistent(session_id, "UPSC Analysis started")
         
         # Load session data
         session_data = storage.load_session_data(session_id)
-        
-        # Update status to processing immediately in storage
-        session_data.metadata.status = "processing"
-        storage.save_session_data(session_data)
-        log_persistent(session_id, "Analysis started")
-        
-        # Handle Single File / Audio Extraction
-        if session_data.metadata.single_video_path:
-             video_path = Path(session_data.metadata.single_video_path)
-             audio_path = settings.get_audio_path(session_id)
-             
-             # Extract audio if it doesn't exist
-             if not audio_path.exists():
-                 logger.info("Extracting audio from video...")
-                 if session_id not in session_status:
-                     session_status[session_id] = {"status": "processing", "progress": 0.05, "current_step": "Extracting audio"}
-                 else:
-                     session_status[session_id].update({"status": "processing", "progress": 0.05, "current_step": "Extracting audio"})
-                 success = VideoUtils.extract_audio(video_path, audio_path)
-                 if not success:
-                     raise Exception("Audio extraction failed")
-                 session_data.metadata.audio_path = str(audio_path)
-                 storage.save_session_data(session_data)
-        
-        phone_video_path = Path(session_data.metadata.phone_video_path) if session_data.metadata.phone_video_path else None
-        cctv_video_path = Path(session_data.metadata.cctv_video_path) if session_data.metadata.cctv_video_path else None
-        audio_path = Path(session_data.metadata.audio_path)
-        
-        # Initialize timeline
-        timeline = UnifiedTimeline()
-        
-        # Calculate total duration for progress tracking
-        total_duration_ms = 0
-        if phone_video_path and phone_video_path.exists():
-            total_duration_ms = VideoUtils.get_video_duration_ms(phone_video_path)
-        
-        # Step 1: Vision processing
-        if session_id not in session_status:
-            session_status[session_id] = {"status": "processing", "progress": 0.1, "current_step": "Processing videos"}
-        else:
-            session_status[session_id].update({"status": "processing", "progress": 0.1, "current_step": "Processing videos"})
-        vision_pipeline = VisionPipeline()
-        
-        if cctv_video_path and cctv_video_path.exists():
-            # Parallel processing if we have both
-            face_signals, body_signals = vision_pipeline.process_videos_parallel(
-                phone_video_path,
-                cctv_video_path,
-                timeline
-            )
-        else:
-            # Single video flow (face only for now, unless we want to run both on same video)
-            # Run face clustering here first
-            session_status[session_id]["current_step"] = "Clustering faces"
-            clusterer = FaceClusterer()
-            identities = clusterer.process_video_for_clustering(str(phone_video_path))
-            identities = clusterer.auto_assign_roles(identities)
+        if not session_data:
+            raise Exception("Session data not found")
             
-            # Save identities to metadata
-            converted_identities = {}
-            for pid, data in identities.items():
-                converted_identities[pid] = PersonIdentity(
-                    id=data.id, 
-                    role=data.role, 
-                    num_appearances=data.num_appearances
+        metadata = session_data.metadata
+        metadata.status = "processing"
+        storage.save_session_data(session_data)
+        
+        source_video = Path(metadata.single_video_path or metadata.phone_video_path)
+        if not source_video.exists():
+            raise Exception(f"Video file not found: {source_video}")
+            
+        # 1. Video Segmentation (2-minute chunks)
+        session_dir = settings.get_session_dir(session_id)
+        chunks_dir = session_dir / "chunks"
+        chunks_dir.mkdir(parents=True, exist_ok=True)
+        
+        session_status[session_id] = {
+            "status": "processing",
+            "progress": 0.05,
+            "current_step": "Segmenting video into 2-minute chunks",
+            "slices": []
+        }
+        
+        chunks = VideoUtils.split_video_chunks(source_video, chunks_dir, segment_seconds=120)
+        num_chunks = len(chunks)
+        logger.info(f"Split video into {num_chunks} chunks")
+        
+        # 2. Initialize Pipeline Modules (Load Once)
+        session_status[session_id].update({"progress": 0.1, "current_step": "Initializing AI models (RTX 4090 Optimized)"})
+        
+        vision_pipeline = VisionPipeline()
+        transcriber = Transcriber()
+        diarizer = SpeakerDiarizer()
+        analyzer = InterviewAnalyzer()
+        
+        all_slices = []
+        full_transcript = []
+        
+        # 3. Progressive Processing
+        for i, chunk_path in enumerate(chunks):
+            chunk_index = i + 1
+            start_ms = i * 120000
+            end_ms = start_ms + VideoUtils.get_video_duration_ms(chunk_path)
+            
+            logger.info(f"Processing chunk {chunk_index}/{num_chunks}: {chunk_path}")
+            session_status[session_id].update({
+                "progress": 0.1 + (0.8 * (i / num_chunks)),
+                "current_step": f"Analyzing Segment {chunk_index}/{num_chunks}"
+            })
+            
+            # A. Audio Extraction & Transcription
+            chunk_audio = chunks_dir / f"chunk_{i:03d}.wav"
+            VideoUtils.extract_audio(chunk_path, chunk_audio)
+            
+            # Diarization & Transcription
+            speaker_segments = diarizer.diarize(chunk_audio)
+            labeled_segments = diarizer.label_speakers(speaker_segments)
+            trans_result = transcriber.transcribe(chunk_audio)
+            
+            # Align (note: adjustment needed for chunk timestamps)
+            chunk_words = trans_result["words"]
+            for w in chunk_words:
+                w['start'] += (start_ms / 1000.0)
+                w['end'] += (start_ms / 1000.0)
+                
+            chunk_transcript = transcriber.align_with_diarization(chunk_words, labeled_segments)
+            full_transcript.extend(chunk_transcript)
+            
+            # B. Vision Analysis (MiniCPM)
+            # Sample frames (1 FPS)
+            cap = cv2.VideoCapture(str(chunk_path))
+            frames = []
+            frame_count = 0
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            while cap.isOpened():
+                ret, frame = cap.read()
+                if not ret: break
+                if frame_count % int(fps) == 0:
+                    frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                frame_count += 1
+            cap.release()
+            
+            # Visual Behavior via VLM
+            vlm_prompt = """Observe the candidate's facial expressions, eye contact, and posture. 
+            Identify shifts in energy, nervous gestures, or changes in professional demeanor. 
+            Be specific about visual cues."""
+            visual_behavior = vision_pipeline.vlm_analyzer.analyze_batch(frames[:10], prompt=vlm_prompt) if vision_pipeline.vlm_analyzer else "Visual analysis unavailable."
+            
+            # C. UPSC Scoring
+            transcript_text = " ".join([s.text for s in chunk_transcript])
+            upsc_context = f"TRANSCRIPT segment:\n{transcript_text}\n\nVISUAL behavior:\n{visual_behavior}"
+            upsc_results = analyzer.analyze_upsc_parameters(upsc_context)
+            
+            # Calculate aggregate score for slice
+            avg_score = sum(p.score for p in upsc_results.values()) / len(upsc_results) if upsc_results else 5.0
+            
+            # D. Create Slice Object
+            new_slice = TimeSliceAnalysis(
+                start_ms=start_ms,
+                end_ms=end_ms,
+                insight=f"Segment {chunk_index} Analysis Complete",
+                score=avg_score * 10, # Scale to 100
+                summary=visual_behavior[:200] + "...",
+                behavioral_analysis=visual_behavior,
+                upsc_scores=upsc_results
+            )
+            all_slices.append(new_slice)
+            
+            # Update progressive status
+            current_status_slices = session_status[session_id].get("slices", [])
+            current_status_slices.append(new_slice.model_dump())
+            session_status[session_id]["slices"] = current_status_slices
+            
+            # Save interim data
+            if session_data.analysis is None:
+                session_data.analysis = SessionAnalysis(
+                    session_id=session_id, analyzed_at=datetime.utcnow()
                 )
-            session_data.metadata.identities = converted_identities
+            session_data.analysis.slices = all_slices
             storage.save_session_data(session_data)
             
-            # Determine which Face Signal aligns with Interviewee
-            interviewee_id = next((pid for pid, p in converted_identities.items() if p.role == 'interviewee'), None)
-            session_data.metadata.interviewee_identity_id = interviewee_id
-            
-            # Define callback for interim results
-            def save_interim_slice(slice_analysis: TimeSliceAnalysis):
-                if session_data.analysis is None:
-                    # Initialize empty SessionAnalysis if needed
-                    session_data.analysis = SessionAnalysis(
-                        session_id=session_id,
-                        analyzed_at=datetime.now(),
-                        integrity_score=0.0,
-                        confidence_score=0.0,
-                        risk_score=0.0
-                    )
-                
-                # Append slice
-                session_data.analysis.slices.append(slice_analysis)
-                storage.save_session_data(session_data)
-                
-                # Update in-memory status so polling gets it
-                if session_id in session_status:
-                    current_slices = session_status[session_id].get("slices", [])
-                    # Remove potential duplicate by start_ms
-                    current_slices = [s for s in current_slices if s.get('start_ms') != slice_analysis.start_ms]
-                    current_slices.append(slice_analysis.model_dump())
-                    session_status[session_id]["slices"] = current_slices
-                    
-                    # Update progress: Step 1 is vision (10% to 40%)
-                    if total_duration_ms > 0:
-                        progress = 0.1 + (0.3 * (slice_analysis.end_ms / total_duration_ms))
-                        session_status[session_id]["progress"] = min(0.4, progress)
-                    
-                logger.info(f"Saved interim slice {len(session_data.analysis.slices)} to session data. Progress: {session_status[session_id].get('progress')}")
-
-            # Now process video for signals
-            session_status[session_id]["current_step"] = "Processing video"
-            logger.info(f"Processing phone video for session {session_id}")
-            
-            face_signals = vision_pipeline.process_phone_video(
-                phone_video_path,
-                timeline,
-                save_callback=save_interim_slice
-            )
-            log_persistent(session_id, f"Vision processing complete. Extracted {len(face_signals)} face signals.")
-            
-            # Since we don't have CCTV, body signals might be limited or derived from phone if possible
-            # For now, empty list or maybe basic body analysis from phone video if implemented
-            body_signals = [] 
-            
-            # Add signals to timeline
-            for signal in face_signals:
-                timeline.add_event(signal)
-
-
+        # 4. Final Summary & Trends
+        session_status[session_id].update({"progress": 0.95, "current_step": "Synthesizing executive summary and UPSC trends"})
         
-        # Step 2: Audio processing
-        session_status[session_id].update({"status": "processing", "progress": 0.4, "current_step": "Processing audio"})
-        
-        # Diarization
-        diarizer = SpeakerDiarizer()
-        speaker_segments = diarizer.diarize(audio_path)
-        labeled_segments = diarizer.label_speakers(speaker_segments)
-        
-        # Transcription
-        transcriber = Transcriber()
-        transcription_result = transcriber.transcribe(audio_path)
-        words = transcription_result["words"]
-        transcript_segments = transcriber.align_with_diarization(words, labeled_segments)
-        
-        # Add to timeline
-        log_persistent(session_id, "Audio processing complete.")
-        for segment in transcript_segments:
-            timeline.add_event(segment)
-            
-        # Step 3: Question-answer segmentation (LLM-based with Heuristic Fallback)
-        session_status[session_id].update({"status": "processing", "progress": 0.6, "current_step": "Extracting Q&A pairs via LLM"})
-        analyzer = InterviewAnalyzer()
-        try:
-            qa_pairs = analyzer.extract_q_a_pairs(transcript_segments)
-            if not qa_pairs:
-                logger.info("LLM Q&A extraction returned empty, falling back to heuristic")
-                segmenter = QuestionAnswerSegmenter()
-                qa_pairs = segmenter.segment(transcript_segments)
-            else:
-                logger.info(f"Successfully extracted {len(qa_pairs)} Q&A pairs via LLM")
-        except Exception as e:
-            logger.error(f"LLM Q&A extraction failed: {e}. Falling back to heuristic.")
-            segmenter = QuestionAnswerSegmenter()
-            qa_pairs = segmenter.segment(transcript_segments)
-        
-        # Step 4: Signal aggregation
-        session_status[session_id].update({"status": "processing", "progress": 0.7, "current_step": "Aggregating signals"})
-        aggregator = SignalAggregator()
-        qa_pairs = aggregator.aggregate_for_qa_pairs(qa_pairs, timeline, str(audio_path))
-        
-        # Step 5: LLM analysis
-        session_status[session_id].update({"status": "processing", "progress": 0.8, "current_step": "Performing LLM analysis"})
-        analyzer = InterviewAnalyzer()
-        
-        # Define callback for slice progress
-        def update_progress(current, total, current_slices):
-            # Scale progress from 0.8 to 0.9
-            progress = 0.8 + (0.1 * (current / total))
-            status_update = {
-                "status": "processing",
-                "progress": progress,
-                "current_step": f"Analyzing time slice {current}/{total}",
-                "slices": current_slices 
-            }
-            session_status[session_id].update(status_update)
-            
-        # Analyze time slices explicitly
-        slices_data = []
-        if transcript_segments:
-             session_status[session_id]["current_step"] = "Starting time slice analysis"
-             slices_data = analyzer.analyze_time_slices(
-                 transcript_segments, 
-                 timeline.get_duration_ms(), 
-                 60000, # 1 minute slices
-                 progress_callback=update_progress
-             )
-        
-        analysis = analyzer.analyze_session(
+        # Generate final report using analyzer
+        analysis_final = analyzer.analyze_session(
             session_id, 
-            qa_pairs, 
-            timeline.get_duration_ms(),
-            transcript_segments=transcript_segments,
-            slices=slices_data
+            [], # Q&A pairs can be extracted here if needed
+            VideoUtils.get_video_duration_ms(source_video),
+            transcript_segments=full_transcript,
+            slices=[s.model_dump() for s in all_slices]
         )
         
-        # Step 6: Save results
-        session_status[session_id].update({"status": "processing", "progress": 0.9, "current_step": "Saving results"})
-        session_data.question_answer_pairs = qa_pairs
-        session_data.analysis = analysis
-        if hasattr(analysis, 'slices') and analysis.slices:
-             # Ensure slices in session_status are fully updated with final ones
-             session_status[session_id]["slices"] = [s.model_dump() for s in analysis.slices]
-             
+        session_data.analysis = analysis_final
         session_data.metadata.status = "completed"
-        
         storage.save_session_data(session_data)
-        storage.save_analysis(session_id, analysis)
+        storage.save_analysis(session_id, analysis_final)
         
-        # Step 7: Generate Markdown Report
-        session_status[session_id]["current_step"] = "Generating report"
-        report_gen = InterviewReportGenerator(session_data)
-        report_path = settings.get_session_dir(session_id) / "analysis_report.md"
-        report_gen.save_report(report_path)
+        # Persistent JSON for Chatbot
+        chatbot.save_interview_json(session_id, analysis_final)
         
-        # Step 8: Generate Master Report
-        try:
-            session_status[session_id]["current_step"] = "Generating master report"
-            master_gen = MasterReportGenerator()
-            slice_file = settings.get_session_dir(session_id) / "2-minute-slices.txt"
-            master_report_path = settings.get_session_dir(session_id) / "master_report.md"
-            
-            if slice_file.exists():
-                master_gen.generate_master_report(
-                    session_id=session_id,
-                    candidate_name=session_data.metadata.interviewee_name or "Candidate",
-                    slice_file_path=slice_file,
-                    output_path=master_report_path
-                )
-        except Exception as e:
-            logger.error(f"Master report generation failed: {e}")
-        
-        # Complete
-        final_slices = [s.model_dump() for s in analysis.slices] if hasattr(analysis, 'slices') and analysis.slices else []
-        session_status[session_id] = {
+        # Final status update
+        session_status[session_id].update({
             "status": "completed",
             "progress": 1.0,
-            "current_step": "Analysis complete",
-            "slices": final_slices
-        }
-        log_persistent(session_id, "Analysis complete")
-        logger.info(f"Analysis complete for session {session_id}")
+            "current_step": "Analysis complete. UPSC Report generated."
+        })
+        log_persistent(session_id, "UPSC Analysis complete")
         
     except Exception as e:
-        print(f"DEBUG: run_analysis CRASHED: {e}", flush=True)
+        logger.error(f"UPSC Analysis failed for session {session_id}: {e}")
         traceback.print_exc()
-        logger.error(f"Analysis failed for session {session_id}: {e}")
         session_status[session_id] = {
             "status": "failed",
             "progress": 0.0,
@@ -998,9 +903,15 @@ async def get_forensic_scores(session_id: str):
     )
 
 
-@router.post("/sessions/{session_id}/recalculate")
-async def recalculate_forensic_scores(session_id: str, weights: Optional[Dict[str, float]] = None):
-    """Recalculate forensic scores with new weights (UI Placeholder)"""
-    # Logic to trigger score aggregation logic with custom weights
-    # For now, just acknowledged
-    return {"status": "success", "message": "Recalculation logic triggered (Placeholder)"}
+@router.post("/sessions/{session_id}/chat")
+async def chat_with_interview(session_id: str, message: Dict[str, str]):
+    """Chat about a specific interview using RAG."""
+    from reasoning.chatbot import InterviewChatbot
+    bot = InterviewChatbot()
+    
+    user_msg = message.get("message")
+    if not user_msg:
+        raise HTTPException(status_code=400, detail="Missing message")
+        
+    response = bot.chat(session_id, user_msg)
+    return {"response": response}

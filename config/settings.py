@@ -250,6 +250,11 @@ class Settings(BaseSettings):
         default=Path("./debug"),
         description="Directory for debug outputs"
     )
+
+    hf_token: Optional[str] = Field(
+        default=None,
+        description="HuggingFace API token"
+    )
     
     class Config:
         env_file = ".env"

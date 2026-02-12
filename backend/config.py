@@ -24,9 +24,13 @@ class Settings(BaseSettings):
     # Video
     VIDEO_FPS: int = 15
     
-    class Config:
-        env_file = ".env"
-        extra = "ignore"
+    # Hugging Face
+    HF_TOKEN: str = ""
+
+    model_config = {
+        "env_file": ".env",
+        "extra": "ignore"
+    }
 
 settings = Settings()
 

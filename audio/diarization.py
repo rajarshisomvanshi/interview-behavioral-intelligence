@@ -62,9 +62,10 @@ class SpeakerDiarizer:
         model_name = model_name or settings.diarization_model
         
         # Note: Requires HuggingFace token for pyannote models
-        # Set HF_TOKEN environment variable or pass use_auth_token parameter
+        # Use settings.hf_token if available
         try:
-            self.pipeline = Pipeline.from_pretrained(model_name)
+            hf_token = settings.hf_token
+            self.pipeline = Pipeline.from_pretrained(model_name, use_auth_token=hf_token)
         except Exception as e:
             logger.warning(f"Could not load pyannote model: {e}")
             logger.warning("Using fallback simple diarization")

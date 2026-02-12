@@ -292,13 +292,34 @@ class InterviewAnalyzer:
                     summary=s['summary'],
                     fluency=s.get('fluency'),
                     confidence=s.get('confidence'),
-                    attitude=s.get('attitude')
+                    attitude=s.get('attitude'),
+                    upsc_scores=s.get('upsc_scores')
                 ))
             except Exception as map_err:
                 logger.error(f"Failed to map slice: {map_err}")
         
+        # Aggregate UPSC Scores from Slices
+        session_upsc = {}
+        if slices_data:
+            first_slice = slices_data[0]
+            if isinstance(first_slice, dict) and first_slice.get('upsc_scores'):
+                param_names = first_slice['upsc_scores'].keys()
+                from core.schemas import UPSCParameterScore
+                
+                for p_name in param_names:
+                    scores = [s['upsc_scores'][p_name].score for s in slices_data if 'upsc_scores' in s and p_name in s['upsc_scores']]
+                    descs = [s['upsc_scores'][p_name].description for s in slices_data if 'upsc_scores' in s and p_name in s['upsc_scores']]
+                    
+                    if scores:
+                        session_upsc[p_name] = UPSCParameterScore(
+                            score=sum(scores) / len(scores),
+                            description="Global Pattern: " + " ".join(set([d[:100] for d in descs]))[:300] + "...",
+                            transcript_evidence="See segments for details.",
+                            visual_evidence="See segments for details."
+                        )
+        session_analysis.upsc_scores = session_upsc
         
-        # Recalculate session scores based on slices to ensure mathematical consistency
+        # Calculate summary scores
         self._calculate_session_scores(session_analysis)
 
         logger.info(f"Session analysis complete for {session_id}")
@@ -409,6 +430,14 @@ class InterviewAnalyzer:
                     if conf <= 50.0: conf = max(min(agg_score + random.randint(-5, 5), 100), 60)
                     if att <= 50.0: att = max(min(agg_score + random.randint(-5, 5), 100), 60)
                 
+                # UPSC Parameter Analysis
+                upsc_results = {}
+                try:
+                    upsc_context = f"TRANSCRIPT:\n{context}\n\nSUMMARY:\n{summary}\nINSIGHT:\n{insight}"
+                    upsc_results = self.analyze_upsc_parameters(upsc_context)
+                except Exception as upsc_err:
+                    logger.error(f"UPSC analysis failed for slice {i}: {upsc_err}")
+
                 slices.append({
                     "start_ms": start_ms,
                     "end_ms": end_ms,
@@ -417,9 +446,10 @@ class InterviewAnalyzer:
                     "summary": summary,
                     "fluency": fluency,
                     "confidence": conf,
-                    "attitude": att
+                    "attitude": att,
+                    "upsc_scores": upsc_results
                 })
-                logger.info(f"Analyzed slice {i+1}/{num_slices} - Score: {agg_score}")
+                logger.info(f"Analyzed slice {i+1}/{num_slices} - Score: {agg_score} - UPSC included")
                 
                 if progress_callback:
                     progress_callback(i + 1, num_slices, slices)
@@ -693,101 +723,137 @@ Always explain WHY you selected these slices after the tag.
             logger.error(f"Translation failed: {e}")
             return text + " (Translation Failed)"
 
+    def analyze_upsc_parameters(self, context_text: str) -> Dict[str, 'UPSCParameterScore']:
+        """
+        Analyze text/signals and return UPSC 8-parameter scores.
+        """
+        from core.schemas import UPSCParameterScore
+        
+        prompt = PromptTemplates.upsc_scoring_prompt(context_text)
+        response = self._call_llm(prompt)
+        
+        return self._parse_upsc_response(response)
+
+    def _parse_upsc_response(self, response: str) -> Dict[str, 'UPSCParameterScore']:
+        """
+        Parse the UPSC board-style response into structured objects.
+        """
+        from core.schemas import UPSCParameterScore
+        import re
+        
+        parameters = [
+            "Mental Alertness", "Critical Power of Assimilation",
+            "Clear & Logical Exposition", "Balance of Judgment",
+            "Variety & Depth of Interest", "Social Cohesion & Leadership",
+            "Intellectual Integrity", "Moral Integrity"
+        ]
+        
+        results = {}
+        
+        # Split by blocks separator or PARAMETER keyword
+        blocks = re.split(r'PARAMETER:', response, flags=re.IGNORECASE)
+        
+        for block in blocks:
+            if not block.strip(): continue
+            
+            p_name = None
+            for p in parameters:
+                if p.lower() in block[:100].lower():
+                    p_name = p
+                    break
+            
+            if not p_name: continue
+            
+            score = self._extract_score(block, "Score")
+            # Scale 0-100 extractor down to 1-10 if it seems to be in 1-10 range already
+            if score > 10: score = score / 10.0
+            score = max(1.0, min(10.0, score))
+            
+            desc = self._extract_section(block, "Description")
+            t_ev = self._extract_section(block, "Transcript Evidence")
+            v_ev = self._extract_section(block, "Visual Evidence")
+            
+            results[p_name] = UPSCParameterScore(
+                score=score,
+                description=desc,
+                transcript_evidence=t_ev,
+                visual_evidence=v_ev
+            )
+            
+        # Ensure all 8 exist with defaults if missing
+        for p in parameters:
+            if p not in results:
+                results[p] = UPSCParameterScore(
+                    score=5.0,
+                    description="Insufficient data for deep analysis of this parameter.",
+                    transcript_evidence="N/A",
+                    visual_evidence="N/A"
+                )
+                
+        return results
+
     def _extract_score(self, text: str, score_name: str) -> float:
         """
         Extract numeric score from text.
-        Looks for 'Score Name: [X]' or 'Score Name: X'
         """
         import re
-        # Log the text being searched for debugging
-        # logger.debug(f"Extracting {score_name} from text: {text[:100]}...") 
-        
         pattern = re.escape(score_name) + r"[:\s]+(?:\[)?(\d+(?:\.\d+)?)(?:\])?"
         match = re.search(pattern, text, re.IGNORECASE)
         if match:
             try:
-                val = float(match.group(1))
-                logger.info(f"Extracted {score_name}: {val}")
-                return min(max(val, 0.0), 100.0)
-            except ValueError:
-                pass
-        
-        logger.warning(f"Failed to extract {score_name}, defaulting to 50.0. Text snippet: {text[:200] if text else 'Empty'}")
-        return 50.0 # Default if parsing fails
+                return float(match.group(1))
+            except ValueError: pass
+        return 50.0
 
-    def _call_llm(self, prompt: str) -> str:
-        """
-        Call LLM with prompt.
-        
-        Args:
-            prompt: Prompt text
-            
-        Returns:
-            LLM response text
-        """
-        if self.provider in ["openai", "ollama"]:
-            if self.client:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": "You are an expert behavioral analyst providing objective observations based on measurable data."},
-                        {"role": "user", "content": prompt}
-                    ],
-                    temperature=self.temperature,
-                    max_tokens=self.max_tokens
-                )
-                return response.choices[0].message.content
-            elif self.provider == "ollama" and hasattr(self, 'local_vlm') and self.local_vlm:
-                logger.info("Using local VLM fallback for behavioral analysis")
-                # VLMService.analyze_image can take a prompt. We'll pass the text prompt.
-                # It expects a PIL image for msgs, but the service also handles text.
-                # Looking at VLMService.analyze_image in backend/services/vlm.py:
-                # msgs = [{'role': 'user', 'content': image}, {'role': 'user', 'content': prompt}]
-                # If we pass None as image, it might work if the model supports text-only.
-                return self.local_vlm.analyze_image(None, prompt)
-            else:
-                raise ValueError("LLM client not initialized and no fallback available.")
-            
-        elif self.provider == "anthropic":
-            response = self.client.messages.create(
-                model=self.model,
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-                messages=[
-                    {"role": "user", "content": prompt}
-                ]
-            )
-            return response.content[0].text
-            
-        else:
-            raise ValueError(f"Unsupported provider: {self.provider}")
-            
     def _extract_section(self, text: str, section_name: str) -> str:
         """
-        Extract a section from LLM response.
-        
-        Args:
-            text: Full response text
-            section_name: Section name to extract
-            
-        Returns:
-            Extracted section text
+        Extract a section from text.
         """
-        # Simple extraction - in production, use more robust parsing
         lines = text.split('\n')
         section_text = []
         in_section = False
         
         for line in lines:
-            if section_name.lower() in line.lower():
+            line_strip = line.strip()
+            if section_name.lower() in line_strip.lower() and ':' in line_strip:
                 in_section = True
+                # Get content after colon on same line
+                part = line_strip.split(':', 1)[1].strip()
+                if part: section_text.append(part)
                 continue
-            elif in_section and line.strip().startswith('**'):
+            
+            # Stop if we hit another field
+            if in_section and ':' in line_strip and any(f in line_strip for f in ["PARAMETER", "Score", "Description", "Transcript", "Visual"]):
                 break
-            elif in_section and line.strip():
-                section_text.append(line.strip())
+                
+            if in_section and line_strip:
+                section_text.append(line_strip)
                 
         return ' '.join(section_text) if section_text else "Not available"
+
+    def _call_llm(self, prompt: str) -> str:
+        """
+        Call LLM with prompt.
+        """
+        if self.provider in ["openai", "ollama"] and self.client:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": "You are an expert UPSC interview board member."},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=self.temperature,
+                max_tokens=self.max_tokens
+            )
+            return response.choices[0].message.content
+        elif self.provider == "anthropic":
+            response = self.client.messages.create(
+                model=self.model,
+                max_tokens=self.max_tokens,
+                messages=[{"role": "user", "content": prompt}]
+            )
+            return response.content[0].text
+        return "LLM Provider Error"
 
     def _calculate_session_scores(self, session_analysis: SessionAnalysis):
         """

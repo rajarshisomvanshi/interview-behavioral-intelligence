@@ -124,3 +124,43 @@ class VideoUtils:
         except Exception as e:
             logger.error(f"Audio segment extraction exception: {e}")
             return False
+
+    @staticmethod
+    def split_video_chunks(video_path: Path, output_dir: Path, segment_seconds: int = 120) -> list[Path]:
+        """
+        Split video into chunks of segment_seconds using FFmpeg.
+        
+        Args:
+            video_path: Source video path
+            output_dir: Directory to save chunks
+            segment_seconds: Chunk duration in seconds
+            
+        Returns:
+            List of chunk paths
+        """
+        output_dir.mkdir(parents=True, exist_ok=True)
+        chunk_pattern = output_dir / "chunk_%03d.mp4"
+        
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", str(video_path),
+            "-c", "copy",
+            "-map", "0",
+            "-f", "segment",
+            "-segment_time", str(segment_seconds),
+            "-reset_timestamps", "1",
+            str(chunk_pattern)
+        ]
+        
+        try:
+            logger.info(f"Splitting video into {segment_seconds}s chunks")
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            if result.returncode == 0:
+                chunks = sorted(list(output_dir.glob("chunk_*.mp4")))
+                return chunks
+            else:
+                logger.error(f"Video splitting failed: {result.stderr}")
+                return []
+        except Exception as e:
+            logger.error(f"Video splitting exception: {e}")
+            return []

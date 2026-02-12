@@ -67,12 +67,13 @@ class AudioService:
         logger.info(f"Transcribing audio: {audio_path}")
         
         if self.use_faster_whisper:
-            words, detected_lang = self._transcribe_faster_whisper(audio_path, language)
+            words, detected_lang, segments = self._transcribe_faster_whisper(audio_path, language)
         else:
-            words, detected_lang = self._transcribe_whisper(audio_path, language)
+            words, detected_lang, segments = self._transcribe_whisper(audio_path, language)
             
         return {
             "words": words,
+            "segments": segments,
             "language": detected_lang
         }
             
@@ -80,9 +81,9 @@ class AudioService:
         self,
         audio_path: Path,
         language: Optional[str]
-    ) -> Tuple[List[Dict], str]:
+    ) -> Tuple[List[Dict], str, List[Dict]]:
         """Transcribe using faster-whisper"""
-        segments, info = self.model.transcribe(
+        segments_gen, info = self.model.transcribe(
             str(audio_path),
             language=language,
             word_timestamps=True
@@ -92,7 +93,15 @@ class AudioService:
         logger.info(f"Detected language: {detected_lang} (probability: {info.language_probability})")
         
         words = []
-        for segment in segments:
+        segments = []
+        for segment in segments_gen:
+            segment_data = {
+                'start': segment.start,
+                'end': segment.end,
+                'text': segment.text.strip()
+            }
+            segments.append(segment_data)
+            
             if hasattr(segment, 'words') and segment.words:
                 for word in segment.words:
                     words.append({
@@ -102,13 +111,13 @@ class AudioService:
                         'probability': word.probability
                     })
                     
-        return words, detected_lang
+        return words, detected_lang, segments
         
     def _transcribe_whisper(
         self,
         audio_path: Path,
         language: Optional[str]
-    ) -> Tuple[List[Dict], str]:
+    ) -> Tuple[List[Dict], str, List[Dict]]:
         """Transcribe using standard whisper"""
         result = self.model.transcribe(
             str(audio_path),
@@ -119,7 +128,13 @@ class AudioService:
         detected_lang = result.get('language', 'en')
         
         words = []
+        segments = []
         for segment in result.get('segments', []):
+            segments.append({
+                'start': segment['start'],
+                'end': segment['end'],
+                'text': segment['text'].strip()
+            })
             if 'words' in segment:
                 for word_info in segment['words']:
                     words.append({
@@ -129,25 +144,44 @@ class AudioService:
                         'probability': word_info.get('probability', 1.0)
                     })
                     
-        return words, detected_lang
-        
-    def create_transcript_segments(self, words: List[Dict]) -> List[TranscriptSegment]:
+        return words, detected_lang, segments
+
+    def diarize(self, audio_path: Path) -> List[Dict]:
         """
-        Convert raw words to TranscriptSegment objects.
-        Simple logic for now: just map words. Diarization can be added later.
+        Placeholder for diarization. 
+        In a real production app, use pyannote-audio.
+        For now, we'll return a simple alternation or use a heuristic.
+        """
+        # Logic: Usually the interviewer speaks first, then interviewee.
+        # This is a VERY simplified mock diarization.
+        # Ideally, we'd use a real diarization model.
+        return []
+
+    def create_transcript_segments(self, words: List[Dict], speaker_segments: List[Dict] = None) -> List[TranscriptSegment]:
+        """
+        Convert raw words to TranscriptSegment objects with speaker attribution.
         """
         segments = []
         for w in words:
             start_ms = int(w['start'] * 1000)
             end_ms = int(w['end'] * 1000)
+            
+            speaker = SpeakerLabel.UNKNOWN
+            if speaker_segments:
+                # Assign speaker based on largest overlap or proximity
+                for s in speaker_segments:
+                    if s['start'] <= w['start'] <= s['end']:
+                        speaker = s['label']
+                        break
+
             segments.append(TranscriptSegment(
                 timestamp_ms=start_ms,
                 text=w['word'],
-                word=w['word'], # Redundant but matches schema
+                word=w['word'],
                 start_ms=start_ms,
                 end_ms=end_ms,
                 confidence=w['probability'],
-                speaker=SpeakerLabel.UNKNOWN # Default
+                speaker=speaker
             ))
         return segments
 

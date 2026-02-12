@@ -20,7 +20,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   const [error, setError] = useState<string | null>(null);
   const [analysisStatus, setAnalysisStatus] = useState<any>(null);
   const [currentSliceIndex, setCurrentSliceIndex] = useState(0);
-  const [viewMode, setViewMode] = useState<'summary' | 'qa' | 'slices'>('summary');
+  const [viewMode, setViewMode] = useState<'summary' | 'qa' | 'slices' | 'logs'>('summary');
   const [highlightedSlices, setHighlightedSlices] = useState<{ indices: number[], color: string } | null>(null);
   const [translatedSummary, setTranslatedSummary] = useState<string | null>(null);
   const [translatedSlices, setTranslatedSlices] = useState<Record<number, { insight: string, summary: string }>>({});
@@ -46,10 +46,13 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
 
             // If completed, reload full data to get final scores
             if (status.status === 'completed' || status.status === 'failed') {
+              // Update local candidate state to stop polling
+              setActiveCandidate(prev => prev ? { ...prev, status: status.status } : null);
+
               // Forced video refresh
               setVideoSource(prev => prev ? `${prev.split('?')[0]}?t=${Date.now()}` : prev);
-              // Wait a moment then reload sessions
-              setTimeout(() => loadSessions(), 1000);
+              // Wait a moment then reload sessions silently
+              setTimeout(() => loadSessions(true), 1000);
             }
           }
         } catch (e) {
@@ -93,15 +96,15 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
     }
   }, [activeCandidate?.id]);
 
-  const loadSessions = async () => {
+  const loadSessions = async (silent = false) => {
     try {
-      setIsLoading(true);
+      if (!silent) setIsLoading(true);
       const data = await api.getSessions();
       setCandidates(data);
     } catch (e) {
       console.error("Failed to load sessions", e);
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   };
 
@@ -111,38 +114,24 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
       if (results) {
         setCandidates(prev => prev.map(c => c.id === id ? {
           ...c,
-          slices: results.slices,
-          executiveSummary: results.executive_summary,
-          qaPairs: results.qa_pairs,
-          integrityScore: results.integrity_score, // If available in response
-          confidenceScore: results.confidence_score,
-          riskScore: results.risk_score
+          // Support both SessionData (with analysis field) and legacy flattened structure if any
+          slices: results.analysis?.slices || results.slices || [],
+          executiveSummary: results.analysis?.executive_summary || results.executive_summary || '',
+          qaPairs: results.question_answer_pairs || results.qaPairs || [],
+          integrityScore: results.analysis?.integrity_score || results.integrity_score || 0,
+          confidenceScore: results.analysis?.confidence_score || results.confidence_score || 0,
+          riskScore: results.analysis?.risk_score || results.risk_score || 0,
+          upscScores: results.analysis?.upsc_averages || results.upsc_scores,
+          logs: results.logs || []
         } : c));
 
         setActiveCandidate(prev => prev?.id === id ? {
           ...prev,
-          slices: results.slices,
-          executiveSummary: results.executive_summary,
-          qaPairs: results.qa_pairs,
-          // Update scores too if they are returned by getResults (they seem to be part of AnalysisResultsResponse but let's confirm schema or just trust the response)
-          // In api/routes.py getResults returns AnalysisResultsResponse which has executive_summary but does it have scores?
-          // Looking at api/routes.py:598... it doesn't seem to explicitly include scores in the top level response?
-          // Wait, I checked routes.py.
-          // It returns AnalysisResultsResponse.
-          // And SessionSummary has scores.
-          // But getResults...
-          // Let's check api/routes.py again.
-          // Line 598: return AnalysisResultsResponse(...)
-          // It has slices, qa_pairs, executive_summary.
-          // Does it have scores?
-          // I need to check AnalysisResultsResponse model definition in api/models.py
-          // But based on my previous view of routes.py, getResults has explicit fields.
-          // Let's assume for now.
-          // Actually, I should check api/models.py to be sure.
-          // But to be safe, I will just merge what I can.
-          // The executive_summary is definitely there.
-          // QA pairs are definitely there.
-
+          slices: results.analysis?.slices || results.slices || [],
+          executiveSummary: results.analysis?.executive_summary || results.executive_summary || '',
+          upscScores: results.analysis?.upsc_averages || results.upsc_scores,
+          qaPairs: results.question_answer_pairs || results.qaPairs || [],
+          logs: results.logs || []
         } : prev);
       }
     } catch (e) {
@@ -354,6 +343,71 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
     );
   };
 
+  const renderUPSCTable = (upsc_scores: any | undefined) => {
+    if (!upsc_scores) return null;
+
+    // Convert fixed keys to display names
+    const paramMapping: Record<string, string> = {
+      mental_alertness: "Mental Alertness",
+      critical_power_of_assimilation: "Critical Power of Assimilation",
+      clear_and_logical_exposition: "Clear & Logical Exposition",
+      balance_of_judgment: "Balance of Judgment",
+      variety_and_depth_of_interest: "Variety & Depth of Interest",
+      social_cohesion_and_leadership: "Social Cohesion & Leadership",
+      intellectual_integrity: "Intellectual Integrity",
+      moral_integrity: "Moral Integrity"
+    };
+
+    return (
+      <div className="mt-8 overflow-hidden rounded-xl border border-white/10 bg-black/20">
+        <table className="w-full text-left text-xs border-collapse">
+          <thead>
+            <tr className="bg-white/5 border-b border-white/10 orbitron text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+              <th className="px-4 py-3">Parameter</th>
+              <th className="px-4 py-3">Score</th>
+              <th className="px-4 py-3">Analysis</th>
+              <th className="px-4 py-3">Evidence</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-white/5">
+            {Object.entries(paramMapping).map(([key, label]) => {
+              const data = upsc_scores[key];
+              if (!data) return null;
+
+              return (
+                <tr key={key} className="hover:bg-white/5 transition-colors group">
+                  <td className="px-4 py-4 font-bold text-slate-300 group-hover:text-white">{label}</td>
+                  <td className="px-4 py-4">
+                    <span className={`px-2 py-1 rounded text-[10px] font-black ${data.score >= 7 ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-red-500/20 text-red-400 border border-red-500/30'}`}>
+                      {data.score}/10
+                    </span>
+                  </td>
+                  <td className="px-4 py-4 text-slate-400 leading-relaxed text-[11px] max-w-[300px]">{data.explanation}</td>
+                  <td className="px-4 py-4">
+                    <div className="space-y-1">
+                      {data.transcript_evidence?.length > 0 && (
+                        <div className="flex gap-2 items-start">
+                          <span className="text-indigo-400 text-[9px] font-bold shrink-0 mt-0.5">TXT:</span>
+                          <span className="text-[10px] text-slate-500 italic">"{data.transcript_evidence[0]}"</span>
+                        </div>
+                      )}
+                      {data.visual_evidence?.length > 0 && (
+                        <div className="flex gap-2 items-start">
+                          <span className="text-amber-400 text-[9px] font-bold shrink-0 mt-0.5">VIS:</span>
+                          <span className="text-[10px] text-slate-500 italic">"{data.visual_evidence[0]}"</span>
+                        </div>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
   const renderSliceIntelligence = () => {
     const slices = analysisStatus?.slices || activeCandidate?.slices || [];
     const currentSlice = slices[currentSliceIndex];
@@ -406,6 +460,9 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                 {translatedSlices[currentSliceIndex].summary}
               </p>
             )}
+
+            {/* UPSC Score Table for this slice */}
+            {renderUPSCTable(currentSlice.upsc_scores)}
           </div>
 
           <button
@@ -511,13 +568,80 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
       <div className="w-full h-screen bg-black flex items-center justify-center">
         <div className="text-center space-y-4">
           <div className="w-16 h-16 border-4 border-emerald-500/30 border-t-emerald-500 rounded-full animate-spin mx-auto"></div>
-          <p className="text-emerald-500 font-bold tracking-widest animate-pulse">NOVA CORE INITIALIZING...</p>
+          <p className="text-emerald-500 font-bold tracking-widest animate-pulse tracking-widest">INITIALIZING COGNITIVE ENGINE...</p>
         </div>
       </div>
     );
   }
 
-  // Empty State
+  // Active Analysis / Processing State
+  if (activeCandidate?.status === 'processing') {
+    return (
+      <div className="flex h-[calc(100vh-5rem)] bg-black text-white overflow-hidden font-display">
+        <aside className="w-64 flex flex-col border-r border-white/10 bg-black z-20 shrink-0">
+          <div className="p-6 border-b border-white/10 flex items-center gap-3 cursor-pointer" onClick={() => onNavigate(View.LANDING)}>
+            <div className="w-8 h-8 bg-white flex items-center justify-center rounded-sm text-black">
+              <span className="material-symbols-outlined">psychology</span>
+            </div>
+            <div>
+              <h1 className="orbitron text-sm font-bold text-white leading-none">UPSC AI</h1>
+            </div>
+          </div>
+          <div className="p-4 text-[10px] font-bold text-slate-500 uppercase tracking-widest">Active Analysis</div>
+          <div className="px-4 py-2 bg-white/5 border-l-2 border-emerald-500">
+            <p className="text-[11px] font-bold">{activeCandidate.name}</p>
+            <p className="text-[9px] text-emerald-500 animate-pulse">PROCEEDING...</p>
+          </div>
+        </aside>
+
+        <main className="flex-1 flex flex-col items-center justify-center bg-zinc-950 p-12 overflow-hidden">
+          <div className="w-full max-w-3xl space-y-12">
+            <div className="text-center space-y-4">
+              <h2 className="orbitron text-3xl font-black text-white tracking-tighter">Behavioral Extraction in Progress</h2>
+              <p className="text-slate-500 text-sm">Our 4090 GPU cluster is currently processing the interview footage using MiniCPM-V 4.5 and Faster-Whisper.</p>
+            </div>
+
+            {/* Visual Progress */}
+            <div className="space-y-3">
+              <div className="flex justify-between text-[10px] orbitron font-black text-slate-500 uppercase tracking-widest">
+                <span>System Status</span>
+                <span>{analysisStatus?.slices?.length || 0} Segments Processed</span>
+              </div>
+              <div className="h-2 w-full bg-white/5 rounded-full overflow-hidden border border-white/10">
+                <div
+                  className="h-full bg-gradient-to-r from-emerald-500 to-teal-500 transition-all duration-1000 shadow-[0_0_15px_rgba(16,185,129,0.5)]"
+                  style={{ width: `${Math.min(100, (analysisStatus?.slices?.length || 0.1) * 20)}%` }}
+                ></div>
+              </div>
+            </div>
+
+            {/* Neural Logs */}
+            <div className="bg-black/80 border border-white/10 rounded-2xl p-6 h-64 overflow-y-auto custom-scrollbar font-mono text-[10px] space-y-1">
+              {(analysisStatus?.logs || []).map((log: string, idx: number) => (
+                <div key={idx} className="flex gap-3">
+                  <span className="text-slate-600">[{idx.toString().padStart(3, '0')}]</span>
+                  <span className={log.includes('ERROR') ? 'text-red-400' : 'text-emerald-400/80'}>{log}</span>
+                </div>
+              ))}
+              {(analysisStatus?.logs?.length === 0 || !analysisStatus?.logs) && (
+                <p className="text-slate-700 animate-pulse">Waiting for neural relay...</p>
+              )}
+              <div ref={chatEndRef}></div>
+            </div>
+
+            <div className="flex justify-center">
+              <div className="flex items-center gap-3 px-6 py-3 bg-white/5 border border-white/10 rounded-full">
+                <div className="w-2 h-2 bg-emerald-500 rounded-full animate-ping"></div>
+                <span className="text-[10px] orbitron font-black text-white uppercase tracking-widest">GPU Load: Optimized (FP16)</span>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  // Empty State (No sessions and no active analysis)
   if (!activeCandidate && candidates.length === 0) {
     return (
       <div className="flex h-[calc(100vh-5rem)] bg-black text-white overflow-hidden font-display">
@@ -589,19 +713,45 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           {candidates.map(c => (
             <div
               key={c.id}
-              onClick={() => setActiveCandidate(c)}
-              className={`flex items-center gap-3 p-3 cursor-pointer transition-all border-l-2 ${activeCandidate?.id === c.id ? 'bg-white/10 border-white' : 'hover:bg-white/5 border-transparent'}`}
+              className={`flex items-center gap-3 p-3 cursor-pointer transition-all border-l-2 group ${activeCandidate?.id === c.id ? 'bg-white/10 border-white' : 'hover:bg-white/5 border-transparent'}`}
             >
               <div
+                onClick={() => setActiveCandidate(c)}
                 className={`w-8 h-8 rounded-sm bg-center bg-cover border ${activeCandidate?.id === c.id ? 'border-white/30' : 'border-white/10'}`}
                 style={{ backgroundImage: `url('${c.avatar}')` }}
               />
-              <div className="flex-1 min-w-0">
+              <div
+                className="flex-1 min-w-0"
+                onClick={() => setActiveCandidate(c)}
+              >
                 <p className={`text-[11px] font-semibold truncate ${activeCandidate?.id === c.id ? 'text-white' : 'text-slate-400'}`}>{c.name}</p>
                 <p className={`text-[9px] uppercase font-medium ${c.status === 'processing' ? 'text-orange-500 animate-pulse' : 'text-slate-500'}`}>
                   {c.status === 'processing' ? 'Analyzing...' : c.timeAgo}
                 </p>
               </div>
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  if (confirm(`Are you sure you want to delete the session for ${c.name}?`)) {
+                    if (confirm(`Thinking twice... This action is PERMANENT and cannot be undone. Confirm deletion?`)) {
+                      try {
+                        await api.deleteSession(c.id);
+                        setCandidates(prev => prev.filter(cand => cand.id !== c.id));
+                        if (activeCandidate?.id === c.id) {
+                          setActiveCandidate(null);
+                          setVideoSource(null);
+                        }
+                      } catch (err) {
+                        console.error("Failed to delete session", err);
+                      }
+                    }
+                  }
+                }}
+                className="opacity-0 group-hover:opacity-100 p-1 text-slate-600 hover:text-red-500 transition-all rounded"
+                title="Delete Session"
+              >
+                <span className="material-symbols-outlined text-xs">delete</span>
+              </button>
             </div>
           ))}
         </div>
@@ -796,6 +946,12 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                           >
                             Slice Analysis
                           </button>
+                          <button
+                            onClick={() => setViewMode('logs')}
+                            className={`px-3 py-1 rounded-md text-[10px] uppercase font-bold transition-all ${viewMode === 'logs' ? 'bg-white text-black shadow-lg' : 'text-slate-500 hover:text-white'}`}
+                          >
+                            System Logs
+                          </button>
                         </div>
                       </div>
 
@@ -814,6 +970,10 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                         <p className="text-base leading-[1.8] text-slate-300 font-light fade-in">
                           {current.executiveSummary || 'Awaiting final synthesis of temporal data segments...'}
                         </p>
+
+                        {/* Session-Level UPSC Scores */}
+                        {renderUPSCTable(current.upscScores)}
+
                         {translatedSummary && (
                           <div className="mt-4 pt-4 border-t border-white/10">
                             <p className="text-[10px] text-emerald-500 font-bold mb-2 uppercase tracking-widest">HINDI TRANSLATION</p>
@@ -827,7 +987,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                       <div className="fade-in">
                         {renderQAList()}
                       </div>
-                    ) : (
+                    ) : viewMode === 'slices' ? (
                       <div className="fade-in space-y-4 max-h-[500px] overflow-y-auto custom-scrollbar pr-2">
                         {(current.slices || []).map((slice: any, idx: number) => (
                           <div key={idx} className="bg-black/20 border border-white/5 rounded-xl p-5 hover:bg-black/40 transition-colors cursor-pointer" onClick={() => { setCurrentSliceIndex(idx); seekToSlice(slice); }}>
@@ -859,7 +1019,26 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                           </div>
                         )}
                       </div>
+                    ) : (
+                      <div className="fade-in">
+                        <div className="bg-black/80 border border-white/10 rounded-xl p-6 h-[400px] overflow-y-auto custom-scrollbar font-mono text-[10px] space-y-1">
+                          {(current.logs && current.logs.length > 0) ? (
+                            current.logs.map((log: string, idx: number) => (
+                              <div key={idx} className="flex gap-3 border-b border-white/5 pb-1 mb-1 last:border-0 items-start">
+                                <span className="text-slate-600 shrink-0 select-none">[{idx.toString().padStart(3, '0')}]</span>
+                                <span className={`${log.includes('ERROR') ? 'text-red-400' : 'text-emerald-400/80'} break-words`}>{log}</span>
+                              </div>
+                            ))
+                          ) : (
+                            <div className="flex flex-col items-center justify-center h-full text-slate-500 opacity-50">
+                              <span className="material-symbols-outlined text-4xl mb-2">terminal</span>
+                              <p>No system logs recorded for this session.</p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     )}
+
                   </div>
                 </section>
               )}

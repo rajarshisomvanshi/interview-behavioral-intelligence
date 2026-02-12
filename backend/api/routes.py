@@ -116,6 +116,14 @@ async def get_session_status(session_id: str):
         raise HTTPException(status_code=404, detail="Session not found")
     return {"status": meta.status}
 
+@router.delete("/sessions/{session_id}")
+async def delete_session(session_id: str):
+    """Delete a session"""
+    success = storage.delete_session(session_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Session not found or could not be deleted")
+    return {"message": "Session deleted successfully"}
+
 @router.get("/videos/{session_id}/{filename}")
 async def get_video(session_id: str, filename: str):
     """Serve session video"""
@@ -131,38 +139,62 @@ async def get_video(session_id: str, filename: str):
 
 @router.post("/sessions/{session_id}/chat")
 async def chat_with_session(session_id: str, request: ChatRequest):
-    """Chat about the session"""
+    """Chat about the session using RAG-style retrieval from segments."""
     data = storage.load_session_data(session_id)
     if not data:
         raise HTTPException(status_code=404, detail="Session not found")
         
-    context = ""
-    if data.analysis:
-        context = f"Executive Summary: {data.analysis.executive_summary}\n\nTrends: {data.analysis.overall_trends}"
-    else:
-        context = "Analysis is still in progress or failed. Respond based on general knowledge but mention that specific analysis is missing."
+    # RAG: Find relevant segments based on query
+    # Simple keyword search or semantic search if we had embeddings
+    # For now, let's include the summary and up to 3 most relevant segments by keyword
+    
+    segments_context = ""
+    if data.analysis and data.analysis.slices:
+        # Simple relevance heuristic: segments where keywords match
+        query_words = set(request.message.lower().split())
+        relevant_slices = []
+        for s in data.analysis.slices:
+            if any(w in s.transcript.lower() or w in str(s.upsc_scores).lower() for w in query_words):
+                relevant_slices.append(s)
+        
+        # Take top 3 or just first 3 if all are relevant
+        relevant_slices = relevant_slices[:3] if relevant_slices else data.analysis.slices[:2]
+        
+        for s in relevant_slices:
+            segments_context += f"--- SEGMENT {s.time_range} ---\n"
+            segments_context += f"Transcript: {s.transcript}\n"
+            if s.upsc_scores:
+                segments_context += f"UPSC Feedback: {s.upsc_scores.overall_summary}\n"
+            segments_context += "\n"
+
+    executive_summary = data.analysis.executive_summary if data.analysis else "Analysis in progress."
     
     llm = get_llm_service()
     
-    # Construct history string
+    # Construct history
     history_str = ""
-    for msg in request.history[-5:]: # Last 5 messages
+    for msg in request.history[-5:]:
         role = msg.get("role", "user")
         content = msg.get("content", "")
         history_str += f"{role.capitalize()}: {content}\n"
         
     prompt = f"""
-    You are an expert Interview Intelligence Analyst.
+    You are an expert UPSC Interview Analyst. 
+    Answer questions based ONLY on the following interview data. 
+    Do not hallucinate facts not present in the context.
     
-    CONTEXT from Analysis:
-    {context}
+    EXECUTIVE SUMMARY:
+    {executive_summary}
+    
+    RELEVANT SEGMENTS:
+    {segments_context}
     
     CONVERSATION HISTORY:
     {history_str}
     
     USER QUESTION: {request.message}
     
-    Provide a helpful, professional answer based on the context.
+    RESPONSE:
     """
     
     response = llm.generate_response(prompt)

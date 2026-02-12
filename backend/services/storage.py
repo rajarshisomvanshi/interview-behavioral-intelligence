@@ -134,4 +134,20 @@ class StorageManager:
         except Exception:
             return None
 
+    def delete_session(self, session_id: str) -> bool:
+        """
+        Delete a session and all associated data.
+        """
+        session_dir = self.sessions_dir / session_id
+        if not session_dir.exists():
+            return False
+            
+        try:
+            shutil.rmtree(session_dir)
+            logger.info(f"Deleted session directory: {session_dir}")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to delete session {session_id}: {e}")
+            return False
+
 storage = StorageManager()

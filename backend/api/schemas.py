@@ -142,47 +142,64 @@ class QuestionAnalysis(BaseModel):
     summary: str
     analysis_confidence: Literal["low", "medium", "high"]
 
+class UPSCParameterScore(BaseModel):
+    score: int = Field(..., ge=1, le=10)
+    explanation: str
+    transcript_evidence: List[str] = Field(default_factory=list)
+    visual_evidence: List[str] = Field(default_factory=list)
+
+class UPSCScoringReport(BaseModel):
+    mental_alertness: UPSCParameterScore
+    critical_power_of_assimilation: UPSCParameterScore
+    clear_and_logical_exposition: UPSCParameterScore
+    balance_of_judgment: UPSCParameterScore
+    variety_and_depth_of_interest: UPSCParameterScore
+    social_cohesion_and_leadership: UPSCParameterScore
+    intellectual_integrity: UPSCParameterScore
+    moral_integrity: UPSCParameterScore
+    overall_summary: Optional[str] = None
+
 class TimeSliceAnalysis(BaseModel):
-    """Analysis of a specific time segment"""
+    """Analysis of a specific time segment (e.g. 2-minute chunk)"""
+    segment_id: str
     start_ms: int
     end_ms: int
-    insight: str
-    score: float = Field(0.0, ge=0, le=100, description="Slice-specific specific score")
-    summary: str
-    fluency: Optional[float] = None
-    confidence: Optional[float] = None
-    attitude: Optional[float] = None
-    
-    # Detailed LLM Output
-    scene_description: Optional[str] = None
-    dialogue: Optional[str] = None
-    behavioral_analysis: Optional[str] = None
+    time_range: str # e.g. "00:00 - 02:00"
+    transcript: str
+    speaker_labels: List[str] = Field(default_factory=list)
+    visual_behavior: Dict[str, str] = Field(default_factory=dict)
+    behavioral_traits: Dict[str, str] = Field(default_factory=dict)
+    upsc_scores: Optional[UPSCScoringReport] = None
+    evidence: List[str] = Field(default_factory=list)
+    insight: Optional[str] = None # For backward compatibility
+    score: float = 0.0 # Average score or session score
 
 class SessionAnalysis(BaseModel):
-    """Full session analysis"""
+    """Full session analysis with summary"""
     session_id: str
     analyzed_at: datetime
-    question_analyses: List[QuestionAnalysis] = Field(default_factory=list)
-    overall_trends: str = ""
-    communication_patterns: str = ""
-    behavioral_patterns: str = ""
     executive_summary: str = ""
+    upsc_averages: Dict[str, float] = Field(default_factory=dict)
+    strengths: List[str] = Field(default_factory=list)
+    weaknesses: List[str] = Field(default_factory=list)
+    trends: str = ""
     
     # Quantitative Scoring
-    integrity_score: float = Field(0.0, ge=0, le=100, description="0-100 score indicating likelihood of honesty")
-    confidence_score: float = Field(0.0, ge=0, le=100, description="0-100 score indicating displayed confidence")
-    risk_score: float = Field(0.0, ge=0, le=100, description="0-100 score indicating potential risk/deception")
+    integrity_score: float = 0.0
+    confidence_score: float = 0.0
+    risk_score: float = 0.0
     
-    # Time Slices
-    slices: List[TimeSliceAnalysis] = Field(default_factory=list, description="Time-segmented analysis (e.g. 2-min chunks)")
+    # Segments
+    slices: List[TimeSliceAnalysis] = Field(default_factory=list)
 
 class SessionData(BaseModel):
     """Complete container for a session"""
     metadata: SessionMetadata
-    timeline_events: List[TimelineEvent] = Field(default_factory=list) # Raw events
+    timeline_events: List[TimelineEvent] = Field(default_factory=list)
     face_signals: List[FaceSignal] = Field(default_factory=list)
     body_signals: List[BodySignal] = Field(default_factory=list)
     audio_signals: List[AudioSignal] = Field(default_factory=list)
     transcript_segments: List[TranscriptSegment] = Field(default_factory=list)
     question_answer_pairs: List[QuestionAnswerPair] = Field(default_factory=list)
     analysis: Optional[SessionAnalysis] = None
+    logs: List[str] = Field(default_factory=list) # For real-time updates

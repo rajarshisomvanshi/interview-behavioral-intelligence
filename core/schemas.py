@@ -142,6 +142,13 @@ class QuestionAnalysis(BaseModel):
     summary: str
     analysis_confidence: Literal["low", "medium", "high"]
 
+class UPSCParameterScore(BaseModel):
+    """UPSC 8-parameter score component"""
+    score: float = Field(..., ge=1, le=10)
+    description: str
+    transcript_evidence: str
+    visual_evidence: str
+
 class TimeSliceAnalysis(BaseModel):
     """Analysis of a specific time segment"""
     start_ms: int
@@ -157,6 +164,9 @@ class TimeSliceAnalysis(BaseModel):
     scene_description: Optional[str] = None
     dialogue: Optional[str] = None
     behavioral_analysis: Optional[str] = None
+    
+    # UPSC Parameters
+    upsc_scores: Optional[Dict[str, UPSCParameterScore]] = None
 
 class SessionAnalysis(BaseModel):
     """Full session analysis"""
@@ -172,6 +182,9 @@ class SessionAnalysis(BaseModel):
     integrity_score: float = Field(0.0, ge=0, le=100, description="0-100 score indicating likelihood of honesty")
     confidence_score: float = Field(0.0, ge=0, le=100, description="0-100 score indicating displayed confidence")
     risk_score: float = Field(0.0, ge=0, le=100, description="0-100 score indicating potential risk/deception")
+    
+    # UPSC Parameters (Session-level Aggregate)
+    upsc_scores: Optional[Dict[str, UPSCParameterScore]] = None
     
     # Time Slices
     slices: List[TimeSliceAnalysis] = Field(default_factory=list, description="Time-segmented analysis (e.g. 2-min chunks)")

@@ -24,64 +24,66 @@ class VisionPipeline:
     def process_video(self, video_path: Path) -> List[Dict]:
         """
         Process video to extract visual insights using YOLO and VLM.
-        Returns a list of analysis results per segment.
+        Processes roughly 1 frame per second.
         """
         cap = cv2.VideoCapture(str(video_path))
         fps = cap.get(cv2.CAP_PROP_FPS)
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        duration = total_frames / fps
         
-        logger.info(f"Processing video: {video_path} ({duration:.1f}s)")
+        logger.info(f"Processing video: {video_path} (FPS: {fps})")
         
         results = []
         frame_idx = 0
         
-        # Analyze a frame every 5 seconds for VLM
-        analysis_interval_frames = int(fps * 5) 
+        # Analyze a frame every 1 second
+        analysis_interval_frames = int(fps) if fps > 0 else 30
+        
+        batch_frames = []
+        batch_timestamps = []
         
         while cap.isOpened():
             ret, frame = cap.read()
             if not ret:
                 break
                 
-            timestamp_ms = int((frame_idx / fps) * 1000)
+            timestamp_ms = int((frame_idx / fps) * 1000) if fps > 0 else frame_idx * 33
             
-            # 1. Object Detection (Every frame or every few frames?)
-            # YOLO is fast, but better to skip some.
-            if frame_idx % 10 == 0:
-                 # Run YOLO to ensure person is present
-                 # TODO: accumulate detection stats (presence, etc.)
-                 pass
-
-            # 2. VLM Analysis (Periodic)
             if frame_idx % analysis_interval_frames == 0:
                 # Convert to PIL
                 rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 pil_image = Image.fromarray(rgb_frame)
+                batch_frames.append(pil_image)
+                batch_timestamps.append(timestamp_ms)
                 
-                # Check if person detects
-                detections = self.yolo(frame, verbose=False)[0]
-                person_detected = False
-                for box in detections.boxes:
-                    if int(box.cls) == 0: # Person class
-                        person_detected = True
-                        break
-                
-                if person_detected:
-                    # Analyze with VLM
-                    description = self.vlm_service.analyze_image(
-                        pil_image, 
-                        prompt="Describe the person's facial expression, body language, and the setting in detail."
+                # Process in batches of 5 frames (representing 5 seconds of footage)
+                if len(batch_frames) >= 5:
+                    description = self.vlm_service.analyze_batch(
+                        batch_frames, 
+                        prompt="""Analyze the candidate across these consecutive frames. 
+                        Describe temporal shifts in:
+                        1. Facial expressions (consistency of eye contact, micro-expressions)
+                        2. Body language (posture stability, gestures)
+                        3. Engagement trajectory.
+                        Provide a concise behavioral synthesis."""
                     )
                     
                     results.append({
-                        "timestamp_ms": timestamp_ms,
+                        "timestamp_ms": batch_timestamps[0],
                         "description": description
                     })
-                    logger.info(f"Analyzed frame at {timestamp_ms}ms")
+                    logger.info(f"Analyzed visual batch at {batch_timestamps[0]}ms")
+                    batch_frames = []
+                    batch_timestamps = []
             
             frame_idx += 1
             
+        # Process remaining
+        if batch_frames:
+            description = self.vlm_service.analyze_batch(batch_frames)
+            results.append({
+                "timestamp_ms": batch_timestamps[0],
+                "description": description
+            })
+
         cap.release()
         return results
 

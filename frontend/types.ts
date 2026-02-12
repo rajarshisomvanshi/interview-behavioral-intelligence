@@ -5,6 +5,38 @@ export enum View {
   DASHBOARD = 'DASHBOARD'
 }
 
+export interface UPSCParameter {
+  score: number;
+  explanation: string;
+  transcript_evidence: string[];
+  visual_evidence: string[];
+}
+
+export interface UPSCScoringReport {
+  mental_alertness: UPSCParameter;
+  critical_power_of_assimilation: UPSCParameter;
+  clear_and_logical_exposition: UPSCParameter;
+  balance_of_judgment: UPSCParameter;
+  variety_and_depth_of_interest: UPSCParameter;
+  social_cohesion_and_leadership: UPSCParameter;
+  intellectual_integrity: UPSCParameter;
+  moral_integrity: UPSCParameter;
+  overall_summary?: string;
+}
+
+export interface TimeSlice {
+  segment_id: string;
+  start_ms: number;
+  end_ms: number;
+  time_range: string;
+  transcript: string;
+  visual_behavior: Record<string, string>;
+  upsc_scores?: UPSCScoringReport;
+  evidence: string[];
+  insight?: string;
+  score: number;
+}
+
 export interface Candidate {
   id: string;
   name: string;
@@ -18,7 +50,10 @@ export interface Candidate {
   executiveSummary?: string;
   chatHistory?: Message[];
   slices?: TimeSlice[];
+  upscScores?: UPSCScoringReport;
+  upscAverages?: Record<string, number>;
   qaPairs?: QuestionAnswerPair[];
+  logs?: string[];
 }
 
 export interface QuestionAnswerPair {
@@ -44,21 +79,11 @@ export interface Message {
   isThinking?: boolean;
 }
 
-export interface TimeSlice {
-  start_ms: number;
-  end_ms: number;
-  insight: string;
-  score: number;
-  summary: string;
-  scene_description?: string;
-  dialogue?: string;
-  behavioral_analysis?: string;
-}
-
 export interface AnalysisStatus {
   status: 'created' | 'processing' | 'completed' | 'failed';
   progress: number;
   currentStep: string;
   errorMessage?: string;
   slices?: TimeSlice[];
+  logs?: string[];
 }

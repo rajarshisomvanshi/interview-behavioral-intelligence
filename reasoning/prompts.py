@@ -246,3 +246,43 @@ Provide your session summary now:"""
                 sections[key] = sections[key].strip()
                 
         return sections
+
+    @staticmethod
+    def upsc_scoring_prompt(context: str) -> str:
+        """
+        Generate UPSC-specific scoring prompt for a segment.
+        """
+        return f"""
+        You are a senior UPSC board member. Analyze the following interview segment based on the 8 mandatory parameters.
+        
+        CONTEXT:
+        {context}
+        
+        PARAMETERS:
+        1. Mental Alertness
+        2. Critical Power of Assimilation
+        3. Clear & Logical Exposition
+        4. Balance of Judgment
+        5. Variety & Depth of Interest
+        6. Social Cohesion & Leadership
+        7. Intellectual Integrity
+        8. Moral Integrity
+        
+        INSTRUCTIONS:
+        For each of the 8 parameters above:
+        - Provide a Score (1-10)
+        - Provide a Descriptive Analysis (2-3 sentences)
+        - List Transcript Evidence (direct quotes with timestamps if available)
+        - List Visual Evidence (based on facial/body indicators provided in context)
+        
+        NO hallucinated psychological claims. ONLY evidence-based reasoning.
+        
+        FORMAT YOUR RESPONSE EXACTLY AS FOLLOWS FOR EACH PARAMETER:
+        
+        PARAMETER: [Parameter Name]
+        Score: [1-10]
+        Description: [Analysis]
+        Transcript Evidence: [Evidence]
+        Visual Evidence: [Evidence]
+        ---
+        """
