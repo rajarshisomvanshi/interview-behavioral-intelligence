@@ -120,7 +120,7 @@ class Settings(BaseSettings):
     # ========================================================================
     
     data_dir: Path = Field(
-        default=Path("./data"),
+        default=Path("backend/data"),
         description="Root directory for data storage"
     )
     video_retention_days: int = Field(
@@ -263,8 +263,10 @@ class Settings(BaseSettings):
         session_dir.mkdir(parents=True, exist_ok=True)
         return session_dir
     
-    def get_video_path(self, session_id: str, video_type: Literal["phone", "cctv"]) -> Path:
+    def get_video_path(self, session_id: str, video_type: Literal["phone", "cctv", "source"]) -> Path:
         """Get video file path for a session"""
+        if video_type == "source":
+            return self.get_session_dir(session_id) / "source_video.mp4"
         return self.get_session_dir(session_id) / f"{video_type}_video.mp4"
     
     def get_audio_path(self, session_id: str) -> Path:

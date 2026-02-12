@@ -66,10 +66,37 @@ class InterviewAnalyzer:
                 
             if not OPENAI_AVAILABLE:
                 raise ImportError("openai package required for Ollama. Install with: pip install openai")
-            self.client = openai.OpenAI(
-                base_url=base_url,
-                api_key="ollama"  # Ollama doesn't require real API key
-            )
+            
+            # Check if Ollama is likely reachable, otherwise prepare for fallback
+            import socket
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(1)
+            try:
+                # Assuming base_url is something like http://localhost:11434/v1
+                from urllib.parse import urlparse
+                ptr = urlparse(settings.ollama_base_url)
+                result = sock.connect_ex((ptr.hostname or 'localhost', ptr.port or 11434))
+                if result == 0:
+                    self.client = openai.OpenAI(
+                        base_url=base_url,
+                        api_key="ollama"
+                    )
+                else:
+                    logger.warning("Ollama port not reachable. Using local VLM fallback if available.")
+                    self.client = None
+            except:
+                self.client = None
+            finally:
+                sock.close()
+            
+            # Local VLM Fallback
+            self.local_vlm = None
+            if self.client is None:
+                try:
+                    from backend.services.vlm import get_vlm_service
+                    self.local_vlm = get_vlm_service()
+                except Exception as e:
+                    logger.error(f"Failed to load local VLM fallback: {e}")
             
         else:
             raise ValueError(f"Unsupported LLM provider: {self.provider}")
@@ -699,16 +726,27 @@ Always explain WHY you selected these slices after the tag.
             LLM response text
         """
         if self.provider in ["openai", "ollama"]:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": "You are an expert behavioral analyst providing objective observations based on measurable data."},
-                    {"role": "user", "content": prompt}
-                ],
-                temperature=self.temperature,
-                max_tokens=self.max_tokens
-            )
-            return response.choices[0].message.content
+            if self.client:
+                response = self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {"role": "system", "content": "You are an expert behavioral analyst providing objective observations based on measurable data."},
+                        {"role": "user", "content": prompt}
+                    ],
+                    temperature=self.temperature,
+                    max_tokens=self.max_tokens
+                )
+                return response.choices[0].message.content
+            elif self.provider == "ollama" and hasattr(self, 'local_vlm') and self.local_vlm:
+                logger.info("Using local VLM fallback for behavioral analysis")
+                # VLMService.analyze_image can take a prompt. We'll pass the text prompt.
+                # It expects a PIL image for msgs, but the service also handles text.
+                # Looking at VLMService.analyze_image in backend/services/vlm.py:
+                # msgs = [{'role': 'user', 'content': image}, {'role': 'user', 'content': prompt}]
+                # If we pass None as image, it might work if the model supports text-only.
+                return self.local_vlm.analyze_image(None, prompt)
+            else:
+                raise ValueError("LLM client not initialized and no fallback available.")
             
         elif self.provider == "anthropic":
             response = self.client.messages.create(

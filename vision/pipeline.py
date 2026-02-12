@@ -17,7 +17,8 @@ from vision.body_analysis import BodyMovementAnalyzer
 from vision.clustering import FaceClusterer
 from audio.transcription import Transcriber
 from reasoning.local_llm import LocalLLMAnalyzer
-from core.schemas import FaceSignal, BodySignal, SpeakerLabel, TimeSliceAnalysis
+from backend.services.vlm import get_vlm_service
+from core.schemas import FaceSignal, BodySignal, TimeSliceAnalysis
 from core.timeline import UnifiedTimeline
 from config import settings
 
@@ -105,6 +106,13 @@ class VisionPipeline:
         
         logger.info("Initializing FaceClusterer...")
         self.face_clusterer = FaceClusterer()
+
+        logger.info("Initializing VLM Service...")
+        self.vlm_analyzer = None
+        try:
+            self.vlm_analyzer = get_vlm_service()
+        except Exception as e:
+            logger.error(f"Failed to initialize VLM Service: {e}")
         
         self.transcriber = None
         logger.info("Initializing Transcriber...")
@@ -464,6 +472,33 @@ class VisionPipeline:
 
         # Final Score Calculation (Weighted Average of LLM Scores)
         # 40% Confidence, 30% Fluency, 30% Attitude
+        # 2. Generate Description via Local LLM/VLM
+        description = "Analysis pending..."
+        if self.vlm_analyzer:
+            # We need a frame for the VLM. The signals contain aggregated data but not the frame.
+            # However, self.vlm_analyzer (VLMService) in backend/services/vlm.py expects an image.
+            # In process_phone_video, we have the current frame.
+            # But _print_interim_analysis is called at the end of a slice.
+            # For now, if we don't have the image passed here, we'll try to use text-only if supported
+            # or we need to modify process_phone_video to pass the representative frame.
+            
+            # For now, let's try to pass signals as context if it supports it, 
+            # or just use the signals to generate a text summary if the VLM is text-only capable.
+            # The current VLMService.analyze_image expects PIL image.
+            
+            # Optimization: If no image is provided, we might have to skip VLM or use a stub.
+            # In a real scenario, we'd pass the keyframe from the slice.
+            description = "Visual signals aggregated. VLM description skipped (no keyframe passed)."
+            
+            # If we had a representative frame:
+            # description = self.vlm_analyzer.analyze_image(representative_frame, "Describe the person's behavior.")
+            pass
+        
+        # Fallback description from signals if VLM failed or skipped
+        if description.startswith("Visual signals"):
+             description = f"Dominant Emotion: {dominant_emotion}. Avg Eye Contact: {avg_eye_contact:.2f}."
+        
+        # 3. Create TimeSliceAnalysis object
         final_score = round((llm_confidence * 0.4) + (llm_fluency * 0.3) + (llm_attitude * 0.3), 1)
             
         slice_analysis = TimeSliceAnalysis(

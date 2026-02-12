@@ -182,9 +182,7 @@ class Transcriber:
             # Create transcript segment
             transcript_segment = TranscriptSegment(
                 timestamp_ms=word_start_ms,
-                text=word_info['word'],  # Add text field
-                word=word_info['word'],
-                start_ms=word_start_ms,
+                text=word_info['word'],
                 end_ms=word_end_ms,
                 confidence=word_info.get('probability', 1.0),
                 speaker=speaker

@@ -55,6 +55,7 @@ router = APIRouter()
 # Debug logging setup
 import os
 DEBUG_LOG_FILE = "analysis_debug.log"
+PERSISTENT_PROGRESS_LOG = "pipeline_progress.log"
 
 def log_debug(message):
     try:
@@ -62,6 +63,13 @@ def log_debug(message):
             f.write(f"{datetime.utcnow()} - {message}\n")
     except Exception:
         pass # Don't block if logging fails
+
+def log_persistent(session_id, message):
+    try:
+        with open(PERSISTENT_PROGRESS_LOG, "a") as f:
+            f.write(f"{datetime.utcnow()} - [{session_id}] - {message}\n")
+    except Exception:
+        pass
 
 # Removed import-time log_debug call to prevent hang during server start
 
@@ -303,6 +311,7 @@ def run_analysis(session_id: str):
         # Update status to processing immediately in storage
         session_data.metadata.status = "processing"
         storage.save_session_data(session_data)
+        log_persistent(session_id, "Analysis started")
         
         # Handle Single File / Audio Extraction
         if session_data.metadata.single_video_path:
@@ -312,7 +321,10 @@ def run_analysis(session_id: str):
              # Extract audio if it doesn't exist
              if not audio_path.exists():
                  logger.info("Extracting audio from video...")
-                 session_status[session_id] = {"status": "processing", "progress": 0.05, "current_step": "Extracting audio"}
+                 if session_id not in session_status:
+                     session_status[session_id] = {"status": "processing", "progress": 0.05, "current_step": "Extracting audio"}
+                 else:
+                     session_status[session_id].update({"status": "processing", "progress": 0.05, "current_step": "Extracting audio"})
                  success = VideoUtils.extract_audio(video_path, audio_path)
                  if not success:
                      raise Exception("Audio extraction failed")
@@ -332,7 +344,10 @@ def run_analysis(session_id: str):
             total_duration_ms = VideoUtils.get_video_duration_ms(phone_video_path)
         
         # Step 1: Vision processing
-        session_status[session_id] = {"status": "processing", "progress": 0.1, "current_step": "Processing videos"}
+        if session_id not in session_status:
+            session_status[session_id] = {"status": "processing", "progress": 0.1, "current_step": "Processing videos"}
+        else:
+            session_status[session_id].update({"status": "processing", "progress": 0.1, "current_step": "Processing videos"})
         vision_pipeline = VisionPipeline()
         
         if cctv_video_path and cctv_video_path.exists():
@@ -405,6 +420,7 @@ def run_analysis(session_id: str):
                 timeline,
                 save_callback=save_interim_slice
             )
+            log_persistent(session_id, f"Vision processing complete. Extracted {len(face_signals)} face signals.")
             
             # Since we don't have CCTV, body signals might be limited or derived from phone if possible
             # For now, empty list or maybe basic body analysis from phone video if implemented
@@ -417,7 +433,7 @@ def run_analysis(session_id: str):
 
         
         # Step 2: Audio processing
-        session_status[session_id] = {"status": "processing", "progress": 0.4, "current_step": "Processing audio"}
+        session_status[session_id].update({"status": "processing", "progress": 0.4, "current_step": "Processing audio"})
         
         # Diarization
         diarizer = SpeakerDiarizer()
@@ -431,11 +447,12 @@ def run_analysis(session_id: str):
         transcript_segments = transcriber.align_with_diarization(words, labeled_segments)
         
         # Add to timeline
+        log_persistent(session_id, "Audio processing complete.")
         for segment in transcript_segments:
             timeline.add_event(segment)
             
         # Step 3: Question-answer segmentation (LLM-based with Heuristic Fallback)
-        session_status[session_id] = {"status": "processing", "progress": 0.6, "current_step": "Extracting Q&A pairs via LLM"}
+        session_status[session_id].update({"status": "processing", "progress": 0.6, "current_step": "Extracting Q&A pairs via LLM"})
         analyzer = InterviewAnalyzer()
         try:
             qa_pairs = analyzer.extract_q_a_pairs(transcript_segments)
@@ -451,12 +468,12 @@ def run_analysis(session_id: str):
             qa_pairs = segmenter.segment(transcript_segments)
         
         # Step 4: Signal aggregation
-        session_status[session_id] = {"status": "processing", "progress": 0.7, "current_step": "Aggregating signals"}
+        session_status[session_id].update({"status": "processing", "progress": 0.7, "current_step": "Aggregating signals"})
         aggregator = SignalAggregator()
         qa_pairs = aggregator.aggregate_for_qa_pairs(qa_pairs, timeline, str(audio_path))
         
         # Step 5: LLM analysis
-        session_status[session_id] = {"status": "processing", "progress": 0.8, "current_step": "Performing LLM analysis"}
+        session_status[session_id].update({"status": "processing", "progress": 0.8, "current_step": "Performing LLM analysis"})
         analyzer = InterviewAnalyzer()
         
         # Define callback for slice progress
@@ -491,7 +508,7 @@ def run_analysis(session_id: str):
         )
         
         # Step 6: Save results
-        session_status[session_id] = {"status": "processing", "progress": 0.9, "current_step": "Saving results"}
+        session_status[session_id].update({"status": "processing", "progress": 0.9, "current_step": "Saving results"})
         session_data.question_answer_pairs = qa_pairs
         session_data.analysis = analysis
         if hasattr(analysis, 'slices') and analysis.slices:
@@ -534,6 +551,7 @@ def run_analysis(session_id: str):
             "current_step": "Analysis complete",
             "slices": final_slices
         }
+        log_persistent(session_id, "Analysis complete")
         logger.info(f"Analysis complete for session {session_id}")
         
     except Exception as e:
@@ -571,6 +589,10 @@ async def get_analysis_status(session_id: str):
             if status == "processing":
                 status = "failed"
                 error_message = "Analysis interrupted by server restart"
+            
+            slices = []
+            if session_data.analysis and session_data.analysis.slices:
+                slices = [s.model_dump() for s in session_data.analysis.slices]
                 
             return AnalysisStatusResponse(
                 session_id=session_id,
@@ -578,9 +600,15 @@ async def get_analysis_status(session_id: str):
                 progress=1.0 if status == "completed" else 0.0,
                 current_step="Restored from storage",
                 error_message=error_message,
-                slices=[s.model_dump() for s in session_data.analysis.slices] if session_data.analysis and session_data.analysis.slices else []
+                slices=slices
             )
-        raise HTTPException(status_code=404, detail=f"Session not found. Debug: load_session_data returned None. Path: {storage.data_dir}")
+        
+        # Detail the path searched for debugging
+        data_path = settings.get_session_data_path(session_id)
+        raise HTTPException(
+            status_code=404, 
+            detail=f"Session not found. Searched path: {data_path}"
+        )
         
     status_info = session_status[session_id]
     
@@ -662,7 +690,14 @@ async def serve_video(session_id: str, filename: str, range_header: Optional[str
     video_path = settings.get_session_dir(session_id) / filename
     
     if not video_path.exists():
-        raise HTTPException(status_code=404, detail="Video not found")
+        # Fallback to alternative filenames
+        for alt_name in ["source_video.mp4", "phone_video.mp4", "video.mp4"]:
+            alt_path = settings.get_session_dir(session_id) / alt_name
+            if alt_path.exists():
+                video_path = alt_path
+                break
+        else:
+            raise HTTPException(status_code=404, detail="Video not found")
         
     file_size = video_path.stat().st_size
     

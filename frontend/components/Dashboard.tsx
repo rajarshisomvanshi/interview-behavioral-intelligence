@@ -17,6 +17,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [analysisStatus, setAnalysisStatus] = useState<any>(null);
   const [currentSliceIndex, setCurrentSliceIndex] = useState(0);
   const [viewMode, setViewMode] = useState<'summary' | 'qa' | 'slices'>('summary');
@@ -45,7 +46,9 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
 
             // If completed, reload full data to get final scores
             if (status.status === 'completed' || status.status === 'failed') {
-              // Wait a moment then reload
+              // Forced video refresh
+              setVideoSource(prev => prev ? `${prev.split('?')[0]}?t=${Date.now()}` : prev);
+              // Wait a moment then reload sessions
               setTimeout(() => loadSessions(), 1000);
             }
           }
@@ -227,6 +230,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
     setIsUploading(true);
 
     try {
+      setError(null);
       // Upload to backend (starts analysis automatically)
       const { sessionId } = await api.uploadVideo(file, file.name.split('.')[0]);
 
@@ -238,11 +242,14 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
       const newSession = newCandidates.find(c => c.id === sessionId);
       if (newSession) {
         setActiveCandidate(newSession);
+      } else {
+        setError("Session created but not found in history. Please refresh manually.");
       }
 
       setIsUploading(false);
-    } catch (e) {
+    } catch (e: any) {
       console.error("Upload failed", e);
+      setError(`Upload failed: ${e.message || 'Unknown error'}`);
       setIsUploading(false);
     }
   };
@@ -536,6 +543,13 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
             <span className="material-symbols-outlined text-6xl text-slate-600 mb-6">analytics</span>
             <h2 className="text-2xl font-bold text-white mb-2 orbitron">Ready for Analysis</h2>
             <p className="text-slate-400 mb-8">Upload an interview recording to begin behavioral processing.</p>
+
+            {error && (
+              <div className="mb-4 p-3 bg-red-500/20 border border-red-500/50 rounded-lg text-red-400 text-xs text-left flex items-center gap-2">
+                <span className="material-symbols-outlined text-sm">error</span>
+                {error}
+              </div>
+            )}
 
             <label className="px-8 py-4 bg-white hover:bg-slate-200 text-black rounded-lg cursor-pointer text-sm font-bold transition-all shadow-lg hover:scale-105 inline-flex items-center gap-2">
               <span className="material-symbols-outlined">upload_file</span>
